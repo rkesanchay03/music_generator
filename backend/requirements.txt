@@ -1,0 +1,5 @@
+transformers>=4.45.0  # Or whatever the newest release is
+diffusers>=0.30.0
+torch
+pydantic
+boto3
