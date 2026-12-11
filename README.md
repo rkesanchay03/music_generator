@@ -31,17 +31,15 @@ credits, payments, a public discovery feed, and a global audio player.
 
 ## 🏗️ Architecture
 
-The system is split into three application planes — web, orchestration, and inference — on top
-of managed data and platform layers. GPU work never runs inside the request/response cycle, and
-each layer has a single responsibility with a narrow, typed contract to the others.
+The system is organized into three layers: orchestration, inference, and data. Generation runs
+asynchronously outside the request path, and each layer has a single responsibility with a
+narrow, typed contract to the others.
 
-| Plane | Responsibility | Technology |
+| Layer | Responsibility | Technology |
 | --- | --- | --- |
-| **Web / API** | UI, sessions, input validation, persistence, URL signing | Next.js 15, React 19, Server Actions |
 | **Orchestration** | Durable job state, retries, concurrency, status transitions | Inngest |
 | **Inference** | LLM, music, and image generation plus S3 upload | Modal, ACE-Step, Qwen2, SDXL |
 | **Data** | Relational metadata and generation state | PostgreSQL + Prisma |
-| **Platform services** | Identity and payments | Better Auth, Polar |
 
 ### System topology
 
@@ -69,28 +67,17 @@ flowchart LR
 
 ### Component responsibilities
 
-**Web / API plane — Next.js App Router**
+**Orchestration layer — Inngest**
 
-- Server Components fetch data directly through Prisma and redirect unauthenticated users.
-- Server Actions handle every mutation: queueing a song, renaming, publishing, liking, and
-  issuing playback URLs.
-- The UI is a responsive, sidebar-based app with a discover feed (`/`), a creation workspace
-  (`/create`), auth screens, and a billing portal route.
-- A Zustand store holds the currently playing track so the global `<SoundBar />` can play audio
-  across page navigation without re-fetching inside each page.
-
-**Orchestration plane — Inngest**
-
-- The web tier never calls the GPU inside the request/response cycle. It emits a
-  `generate-song-event` and returns immediately, keeping page latency independent of inference
-  latency.
+- Generation never runs inside the request/response cycle. A `generate-song-event` is emitted
+  and returns immediately, keeping app latency independent of inference latency.
 - `generateSong` is composed of named, durable steps. Each `step.run` result is checkpointed, so
   a retry resumes from the failed step instead of repeating completed work or double-charging.
 - A concurrency key of `event.data.userId` caps each user at one active generation, while the
   queue absorbs bursts from other users.
 - A failure handler marks the song as `failed` even when the function exhausts its retries.
 
-**Inference plane — Modal**
+**Inference layer — Modal**
 
 - A single `MusicGenServer` class owns all three models. `@modal.enter()` runs once per
   container and loads ACE-Step (bfloat16), Qwen2-7B-Instruct, and SDXL-Turbo (fp16) into GPU
@@ -105,21 +92,14 @@ flowchart LR
 - The application-facing endpoints never return binary media. The worker uploads WAV and PNG
   files to S3 and returns only the object keys, keeping response payloads small.
 
-**Data plane — PostgreSQL + S3**
+**Data layer — PostgreSQL + S3**
 
 - PostgreSQL stores identities, songs, generation parameters, statuses, likes, categories, and
   S3 object keys. Large blobs never enter the database.
-- The bucket is private. The web tier signs short-lived `GetObject` URLs on demand, and song
-  queries are scoped to the owner or to published tracks.
+- The bucket is private. Short-lived `GetObject` URLs are signed on demand, and song queries
+  are scoped to the owner or to published tracks.
 - Play counts and likes are relational counters/joins, making the discover feed a normal Prisma
   query rather than a second data store.
-
-**Platform services**
-
-- Better Auth owns sessions and OAuth accounts through a Prisma adapter; the session is
-  re-validated inside every Server Action.
-- Polar handles checkout, the hosted customer portal, and signed webhooks. An `order.paid`
-  webhook maps the purchased product to 10/25/50 credits and increments the user's balance.
 
 ### Generation pipeline
 
